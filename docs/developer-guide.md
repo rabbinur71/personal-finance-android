@@ -101,15 +101,31 @@ environment after execution.
 - Variable expenses may use up to three independent funds atomically.
 - Completed payments and expense records are immutable.
 
-## 8. Release Configuration
+## 8. Android Release Build
 
-Update the application version and Android version code in
-`mobile/app.json` for each release.
+Android APKs are generated using Expo EAS Build in the cloud.
+No local Gradle build is required.
 
-Launcher icons are located in `mobile/assets/`.
+Run the following commands from `mobile/`:
 
-Standalone Android build instructions will be finalized after
-the release build is verified.
+```powershell
+pnpm dlx eas-cli@28.5.0 login
+pnpm dlx eas-cli@28.5.0 env:push preview --path .env.local
+pnpm dlx eas-cli@28.5.0 build --platform android --profile preview
+```
+
+The build profile is defined in `eas.json`.
+
+For subsequent releases:
+
+- Update the version and Android version code in `app.json`.
+- Reuse the original Android signing keystore.
+- Keep signing credentials and `.env.local` outside version control.
+- Download and verify the generated APK on a physical device.
+
+Version 0.1.0 was successfully built and verified on Android.
+Owner and member access were tested independently.
+Simultaneous two-device synchronization testing remains pending.
 
 ---
 

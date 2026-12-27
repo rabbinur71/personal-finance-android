@@ -21,6 +21,12 @@
     "plugins": [
       "expo-secure-store",
       "@react-native-community/datetimepicker"
-    ]
+    ],
+    "owner": "raazvibes-team",
+    "extra": {
+      "eas": {
+        "projectId": "77bf650c-9641-40ee-a7c4-ecac2da32176"
+      }
+    }
   }
 }
