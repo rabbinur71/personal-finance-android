@@ -6,6 +6,7 @@
 
 *Simple expense tracking. Smarter family finances.*
 
+![Version](https://img.shields.io/badge/Version-0.2.0-blue?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![React Native](https://img.shields.io/badge/React_Native-20232A?style=flat-square&logo=react)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
@@ -16,18 +17,21 @@
 
 ## Overview
 
-Personal Finance is a shared family finance tracking application
-for Android. It keeps monthly budgets, actual funds and expenses
-separate while providing a unified view of financial activity.
+Personal Finance is an Android application for managing personal
+and shared family finances. It combines budgeting, expense tracking,
+private loan management and collaborative shopping lists.
 
 ## Features
 
 - Monthly fixed and variable expense budgeting.
-- Fixed expense payment tracking with late payment support.
-- Independent fund balances and expense allocation across multiple funds.
+- Fixed expense payments and independent fund balances.
+- Variable expense allocation across multiple funds.
+- Private cash, MFS and bank loan management.
+- Installment scheduling, repayments and loan history.
+- Shared shopping lists with item-level purchase tracking.
 - Daily, weekly and monthly financial reports.
-- Shared family workspace with real-time Firebase synchronization.
-- Verified accounts, role-based permissions and secure session storage.
+- Real-time family workspace synchronization.
+- Verified accounts and role-based access control.
 - Automatic light and dark themes.
 
 ## Technology
@@ -38,13 +42,13 @@ Currency: **BDT** | Time zone: **Asia/Dhaka** | Week: **Saturday–Friday**
 
 ## Documentation
 
+- [Version 0.2.0 Capabilities](docs/capabilities-v0.2.0.md)
 - [Version 0.1.0 Capabilities](docs/capabilities-v0.1.0.md)
 - [Developer Guide](docs/developer-guide.md)
 
 ## Developer
 
 **Rabbi Nur**
-
 
 ## License
 

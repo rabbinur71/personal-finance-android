@@ -2,7 +2,7 @@
   "expo": {
     "name": "Personal Finance",
     "slug": "personal-finance",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "platforms": [
       "android"
     ],
@@ -11,7 +11,7 @@
     "icon": "./assets/icon.png",
     "android": {
       "package": "com.autometa.personalfinance",
-      "versionCode": 1,
+      "versionCode": 2,
       "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -20,7 +20,8 @@
     },
     "plugins": [
       "expo-secure-store",
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      "expo-font"
     ],
     "owner": "raazvibes-team",
     "extra": {

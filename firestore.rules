@@ -503,6 +503,471 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Private loan management
+
+    function loanOwner(uid) {
+      return verified() && request.auth.uid == uid;
+    }
+
+    function validRecordText(value, maxLength) {
+      return value is string
+        && value.size() > 0
+        && value.size() <= maxLength;
+    }
+
+    function privateLoanPath(uid, loanId) {
+      return /databases/$(database)/documents/users/$(uid)/loans/$(loanId);
+    }
+
+    function loanInstallmentPath(uid, installmentId) {
+      return /databases/$(database)/documents/users/$(uid)/loanInstallments/$(installmentId);
+    }
+
+    function loanPaymentPath(uid, paymentId) {
+      return /databases/$(database)/documents/users/$(uid)/loanPayments/$(paymentId);
+    }
+
+    function validLoanDueDate(date) {
+      return date is string
+        && !date.matches('0000-.*')
+        && (
+          date.matches(
+            '[0-9]{4}-(01|03|05|07|08|10|12)-(0[1-9]|[12][0-9]|3[01])'
+          )
+          || date.matches(
+            '[0-9]{4}-(04|06|09|11)-(0[1-9]|[12][0-9]|30)'
+          )
+          || date.matches(
+            '[0-9]{4}-02-(0[1-9]|1[0-9]|2[0-8])'
+          )
+          || date.matches(
+            '([0-9]{2}(0[48]|[2468][048]|[13579][26])|(00|0[48]|[2468][048]|[13579][26])00)-02-29'
+          )
+        );
+    }
+
+    function loanBaseKeys() {
+      return [
+        'id', 'ownerUserId', 'createdAt',
+        'type', 'direction', 'loanDate',
+        'principalAmount', 'totalRepayable',
+        'installmentCount', 'repaymentFrequency', 'note'
+      ];
+    }
+
+    function validCashLoanTerms(d) {
+      let interest = d.interest;
+
+      return d.keys().hasOnly(
+          loanBaseKeys().concat(['personName', 'interest'])
+        )
+        && d.direction in ['received', 'provided']
+        && validRecordText(d.personName, 120)
+        && interest is map
+        && (
+          (
+            interest.mode == 'none'
+            && interest.keys().hasOnly(['mode'])
+            && d.totalRepayable == d.principalAmount
+          )
+          || (
+            interest.mode == 'amount'
+            && interest.keys().hasOnly(['mode', 'amount'])
+            && validMoney(interest.amount)
+            && interest.amount ==
+              d.totalRepayable - d.principalAmount
+          )
+          || (
+            interest.mode == 'rate'
+            && interest.keys().hasOnly(['mode', 'rateBps'])
+            && validMoney(interest.rateBps)
+          )
+        );
+    }
+
+    function validInstitutionalLoanTerms(d) {
+      let interest = d.get('interestAmount', 0);
+      let charges = d.get('chargesAmount', 0);
+
+      return d.direction == 'received'
+        && validMoney(interest)
+        && validMoney(charges)
+        && interest <=
+          d.totalRepayable - d.principalAmount - charges
+        && (
+          !('loanReference' in d)
+          || validRecordText(d.loanReference, 100)
+        );
+    }
+
+    function validMfsLoanTerms(d) {
+      return d.keys().hasOnly(
+          loanBaseKeys().concat([
+            'providerName', 'interestAmount',
+            'chargesAmount', 'loanReference'
+          ])
+        )
+        && validRecordText(d.providerName, 120)
+        && validInstitutionalLoanTerms(d);
+    }
+
+    function validBankLoanTerms(d) {
+      return d.keys().hasOnly(
+          loanBaseKeys().concat([
+            'bankName', 'loanProduct', 'loanReference',
+            'interestRateBps', 'interestAmount',
+            'chargesAmount', 'tenureMonths'
+          ])
+        )
+        && validRecordText(d.bankName, 120)
+        && validRecordText(d.loanProduct, 120)
+        && (
+          !('interestRateBps' in d)
+          || validMoney(d.interestRateBps)
+        )
+        && (
+          !('tenureMonths' in d)
+          || (
+            d.tenureMonths is int
+            && d.tenureMonths > 0
+          )
+        )
+        && validInstitutionalLoanTerms(d);
+    }
+
+    function validPrivateLoan(uid, loanId) {
+      let d = request.resource.data;
+
+      return loanId.matches('[A-Za-z0-9]{20}')
+        && d.id == loanId
+        && d.ownerUserId == uid
+        && d.createdAt == request.time
+        && validLedgerDate(d.loanDate)
+        && validMoney(d.principalAmount)
+        && d.principalAmount > 0
+        && validMoney(d.totalRepayable)
+        && d.totalRepayable >= d.principalAmount
+        && d.installmentCount is int
+        && d.installmentCount >= 1
+        && d.installmentCount <= 480
+        && d.repaymentFrequency in [
+          'once', 'daily', 'weekly', 'fortnightly',
+          'monthly', 'quarterly', 'custom'
+        ]
+        && (
+          d.repaymentFrequency != 'once'
+          || d.installmentCount == 1
+        )
+        && (
+          !('note' in d)
+          || validRecordText(d.note, 500)
+        )
+        && (
+          (
+            d.type == 'cash'
+            && validCashLoanTerms(d)
+          )
+          || (
+            d.type == 'mfs'
+            && validMfsLoanTerms(d)
+          )
+          || (
+            d.type == 'bank'
+            && validBankLoanTerms(d)
+          )
+        );
+    }
+
+    match /users/{uid}/loans/{loanId} {
+
+      allow read: if loanOwner(uid);
+
+      allow create: if loanOwner(uid)
+        && validPrivateLoan(uid, loanId);
+
+      allow update, delete: if false;
+    }
+
+    match /users/{uid}/loanInstallments/{installmentId} {
+
+      function validInstallment() {
+        let d = request.resource.data;
+        let path = privateLoanPath(uid, d.loanId);
+        let loan = getAfter(path).data;
+
+        return d.keys().hasOnly([
+            'id', 'ownerUserId', 'loanId', 'sequence',
+            'dueDate', 'dueTime', 'amount', 'paidAmount',
+            'lastPaymentId', 'createdAt'
+          ])
+          && d.id == installmentId
+          && d.ownerUserId == uid
+          && d.loanId.matches('[A-Za-z0-9]{20}')
+          && d.sequence is int
+          && d.sequence >= 1
+          && installmentId ==
+            d.loanId + '_' + string(d.sequence)
+          && !exists(path)
+          && loan.ownerUserId == uid
+          && loan.createdAt == request.time
+          && d.sequence <= loan.installmentCount
+          && validLoanDueDate(d.dueDate)
+          && d.dueDate >= loan.loanDate
+          && (
+            !('dueTime' in d)
+            || (
+              d.dueTime is string
+              && d.dueTime.matches(
+                '([01][0-9]|2[0-3]):[0-5][0-9]'
+              )
+            )
+          )
+          && validMoney(d.amount)
+          && d.amount > 0
+          && d.amount <= loan.totalRepayable
+          && d.paidAmount == 0
+          && d.lastPaymentId == null
+          && d.createdAt == request.time;
+      }
+
+      function validInstallmentPayment() {
+        let d = request.resource.data;
+        let path = loanPaymentPath(uid, d.lastPaymentId);
+        let payment = getAfter(path).data;
+
+        return !exists(path)
+          && payment.id == d.lastPaymentId
+          && payment.ownerUserId == uid
+          && payment.loanId == resource.data.loanId
+          && payment.installmentId == installmentId
+          && payment.createdAt == request.time
+          && validMoney(payment.amount)
+          && payment.amount > 0
+          && d.paidAmount ==
+            resource.data.paidAmount + payment.amount;
+      }
+
+      allow read: if loanOwner(uid);
+
+      allow create: if loanOwner(uid)
+        && validInstallment();
+
+      allow update: if loanOwner(uid)
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly([
+            'paidAmount', 'lastPaymentId'
+          ])
+        && validMoney(request.resource.data.paidAmount)
+        && request.resource.data.paidAmount >
+          resource.data.paidAmount
+        && request.resource.data.paidAmount <=
+          resource.data.amount
+        && request.resource.data.lastPaymentId is string
+        && request.resource.data.lastPaymentId.matches(
+          '[A-Za-z0-9]{20}'
+        )
+        && validInstallmentPayment();
+
+      allow delete: if false;
+    }
+
+    match /users/{uid}/loanPayments/{paymentId} {
+
+      function validLoanPayment() {
+        let d = request.resource.data;
+        let path = loanInstallmentPath(uid, d.installmentId);
+        let before = get(path).data;
+        let after = getAfter(path).data;
+        let loan = get(privateLoanPath(uid, d.loanId)).data;
+
+        return d.keys().hasOnly([
+            'id', 'ownerUserId', 'loanId', 'installmentId',
+            'date', 'amount', 'note', 'createdAt'
+          ])
+          && paymentId.matches('[A-Za-z0-9]{20}')
+          && d.id == paymentId
+          && d.ownerUserId == uid
+          && d.loanId.matches('[A-Za-z0-9]{20}')
+          && before.ownerUserId == uid
+          && before.loanId == d.loanId
+          && loan.ownerUserId == uid
+          && validLedgerDate(d.date)
+          && d.date >= loan.loanDate
+          && validMoney(d.amount)
+          && d.amount > 0
+          && d.amount <= before.amount - before.paidAmount
+          && after.paidAmount ==
+            before.paidAmount + d.amount
+          && after.lastPaymentId == paymentId
+          && (
+            !('note' in d)
+            || validRecordText(d.note, 500)
+          )
+          && d.createdAt == request.time;
+      }
+
+      allow read: if loanOwner(uid);
+
+      allow create: if loanOwner(uid)
+        && validLoanPayment();
+
+      allow update, delete: if false;
+    }
+
+    // Shared shopping management
+
+    function shoppingCategoryPath(workspaceId, categoryId) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId)/shoppingCategories/$(categoryId);
+    }
+
+    function shoppingListPath(workspaceId, listId) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId)/shoppingLists/$(listId);
+    }
+
+    function activeShoppingList(workspaceId, listId) {
+      let list = getAfter(
+        shoppingListPath(workspaceId, listId)
+      ).data;
+
+      return list.workspaceId == workspaceId
+        && list.deletedAt == null;
+    }
+
+    match /workspaces/{workspaceId}/shoppingCategories/{categoryId} {
+
+      allow read: if memberOf(workspaceId);
+
+      allow create: if ledgerMemberOf(workspaceId)
+        && categoryId.matches('[A-Za-z0-9]{20}')
+        && request.resource.data.keys().hasOnly([
+          'id', 'workspaceId', 'name',
+          'createdBy', 'createdAt', 'updatedBy', 'updatedAt'
+        ])
+        && request.resource.data.id == categoryId
+        && request.resource.data.workspaceId == workspaceId
+        && validRecordText(request.resource.data.name, 80)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if ledgerMemberOf(workspaceId)
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly([
+            'name', 'updatedBy', 'updatedAt'
+          ])
+        && validRecordText(request.resource.data.name, 80)
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if ledgerMemberOf(workspaceId);
+    }
+
+    match /workspaces/{workspaceId}/shoppingLists/{listId} {
+
+      function validShoppingList() {
+        let d = request.resource.data;
+        let category = getAfter(
+          shoppingCategoryPath(workspaceId, d.categoryId)
+        ).data;
+
+        return d.keys().hasOnly([
+            'id', 'workspaceId', 'categoryId',
+            'categoryName', 'date', 'createdBy',
+            'createdAt', 'deletedBy', 'deletedAt'
+          ])
+          && d.id == listId
+          && d.workspaceId == workspaceId
+          && d.categoryId.matches('[A-Za-z0-9]{20}')
+          && category.workspaceId == workspaceId
+          && d.categoryName == category.name
+          && validRecordText(d.categoryName, 80)
+          && validLedgerDate(d.date)
+          && timestamp.date(
+            int(d.date[0:4]),
+            int(d.date[5:7]),
+            int(d.date[8:10])
+          ) + duration.value(1, 'd') >
+            request.time + duration.value(6, 'h')
+          && d.createdBy == request.auth.uid
+          && d.createdAt == request.time
+          && d.deletedBy == null
+          && d.deletedAt == null;
+      }
+
+      allow read: if memberOf(workspaceId);
+
+      allow create: if ledgerMemberOf(workspaceId)
+        && listId.matches('[A-Za-z0-9]{20}')
+        && validShoppingList();
+
+      allow update: if ledgerMemberOf(workspaceId)
+        && resource.data.deletedAt == null
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly([
+            'deletedBy', 'deletedAt'
+          ])
+        && request.resource.data.deletedBy == request.auth.uid
+        && request.resource.data.deletedAt == request.time;
+
+      allow delete: if ledgerMemberOf(workspaceId)
+        && resource.data.deletedAt is timestamp;
+    }
+
+    match /workspaces/{workspaceId}/shoppingItems/{itemId} {
+
+      function validShoppingItem() {
+        let d = request.resource.data;
+
+        return validRecordText(d.name, 120)
+          && validRecordText(d.quantity, 60)
+          && d.status in [
+            'pending', 'purchased', 'notNeeded'
+          ];
+      }
+
+      allow read: if memberOf(workspaceId);
+
+      allow create: if ledgerMemberOf(workspaceId)
+        && itemId.matches('[A-Za-z0-9]{20}')
+        && request.resource.data.keys().hasOnly([
+          'id', 'workspaceId', 'listId', 'name',
+          'quantity', 'status', 'createdBy', 'createdAt',
+          'updatedBy', 'updatedAt'
+        ])
+        && request.resource.data.id == itemId
+        && request.resource.data.workspaceId == workspaceId
+        && request.resource.data.listId.matches(
+          '[A-Za-z0-9]{20}'
+        )
+        && activeShoppingList(
+          workspaceId,
+          request.resource.data.listId
+        )
+        && validShoppingItem()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if ledgerMemberOf(workspaceId)
+        && activeShoppingList(
+          workspaceId,
+          resource.data.listId
+        )
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly([
+            'name', 'quantity', 'status',
+            'updatedBy', 'updatedAt'
+          ])
+        && validShoppingItem()
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if ledgerMemberOf(workspaceId);
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
