@@ -1,0 +1,510 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function verified() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+
+    function membershipPath(uid) {
+      return /databases/$(database)/documents/memberships/$(uid);
+    }
+
+    function workspacePath(workspaceId) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId);
+    }
+
+    function invitationPath(inviteId) {
+      return /databases/$(database)/documents/invitations/$(inviteId);
+    }
+
+    function memberOf(workspaceId) {
+      return verified()
+        && exists(membershipPath(request.auth.uid))
+        && get(membershipPath(request.auth.uid)).data.workspaceId
+          == workspaceId;
+    }
+
+    function ownerOf(workspaceId) {
+      return memberOf(workspaceId)
+        && request.auth.uid == workspaceId
+        && get(membershipPath(request.auth.uid)).data.role == 'owner';
+    }
+
+    function validMembership(uid) {
+      let d = request.resource.data;
+
+      return verified()
+        && uid == request.auth.uid
+        && d.keys().hasOnly([
+          'userId', 'workspaceId', 'role',
+          'email', 'joinedAt', 'inviteId'
+        ])
+        && d.userId == uid
+        && d.workspaceId is string
+        && d.email == request.auth.token.email.lower()
+        && d.joinedAt == request.time;
+    }
+
+    function validOwnerMembership(uid) {
+      let d = request.resource.data;
+
+      return d.role == 'owner'
+        && d.workspaceId == uid
+        && d.inviteId == null
+        && !exists(workspacePath(uid))
+        && getAfter(workspacePath(uid)).data.ownerUserId == uid;
+    }
+
+    function validInvitedMembership(uid) {
+      let d = request.resource.data;
+      let before = get(invitationPath(d.inviteId)).data;
+      let after = getAfter(invitationPath(d.inviteId)).data;
+
+      return before.status == 'pending'
+        && before.expiresAt > request.time
+        && before.workspaceId == d.workspaceId
+        && before.email == request.auth.token.email.lower()
+        && after.status == 'accepted'
+        && after.acceptedBy == uid
+        && after.acceptedAt == request.time;
+    }
+
+    match /workspaces/{workspaceId} {
+
+      allow get: if memberOf(workspaceId);
+
+      allow create: if verified()
+        && workspaceId == request.auth.uid
+        && !exists(membershipPath(request.auth.uid))
+        && request.resource.data.keys().hasOnly([
+          'id', 'name', 'ownerUserId',
+          'currency', 'timeZone', 'createdAt'
+        ])
+        && request.resource.data.id == workspaceId
+        && request.resource.data.ownerUserId == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.currency == 'BDT'
+        && request.resource.data.timeZone == 'Asia/Dhaka'
+        && request.resource.data.createdAt == request.time
+        && getAfter(membershipPath(request.auth.uid)).data.workspaceId
+          == workspaceId
+        && getAfter(membershipPath(request.auth.uid)).data.role
+          == 'owner';
+    }
+
+    match /memberships/{uid} {
+
+      allow get: if verified()
+        && (
+          uid == request.auth.uid
+          || ownerOf(resource.data.workspaceId)
+        );
+
+      allow list: if ownerOf(resource.data.workspaceId);
+
+      allow create: if validMembership(uid)
+        && (
+          validOwnerMembership(uid)
+          || (
+            request.resource.data.role == 'member'
+            && request.resource.data.inviteId is string
+            && validInvitedMembership(uid)
+          )
+        );
+
+      allow delete: if verified()
+        && resource.data.role == 'member'
+        && (
+          uid == request.auth.uid
+          || ownerOf(resource.data.workspaceId)
+        );
+    }
+
+    match /invitations/{inviteId} {
+
+      function recipient() {
+        return verified()
+          && resource.data.email == request.auth.token.email.lower()
+          && resource.data.status == 'pending'
+          && resource.data.expiresAt > request.time;
+      }
+
+      allow get: if ownerOf(resource.data.workspaceId) || recipient();
+
+      allow list: if ownerOf(resource.data.workspaceId);
+
+      allow create: if ownerOf(request.resource.data.workspaceId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'workspaceId', 'email', 'createdBy',
+          'createdAt', 'expiresAt', 'status',
+          'acceptedBy', 'acceptedAt'
+        ])
+        && request.resource.data.id == inviteId
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 254
+        && request.resource.data.email.matches('.+@.+')
+        && request.resource.data.email
+          == request.resource.data.email.lower()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt
+          <= request.time + duration.value(7, 'd')
+        && request.resource.data.status == 'pending'
+        && request.resource.data.acceptedBy == null
+        && request.resource.data.acceptedAt == null;
+
+      allow update: if recipient()
+        && !exists(membershipPath(request.auth.uid))
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly([
+            'status', 'acceptedBy', 'acceptedAt'
+          ])
+        && request.resource.data.status == 'accepted'
+        && request.resource.data.acceptedBy == request.auth.uid
+        && request.resource.data.acceptedAt == request.time
+        && getAfter(membershipPath(request.auth.uid)).data.role
+          == 'member'
+        && getAfter(membershipPath(request.auth.uid)).data.workspaceId
+          == resource.data.workspaceId
+        && getAfter(membershipPath(request.auth.uid)).data.inviteId
+          == inviteId;
+
+      allow delete: if ownerOf(resource.data.workspaceId)
+        && resource.data.status == 'pending';
+    }
+
+        function validMoney(amount) {
+      return amount is int
+        && amount >= 0
+        && amount <= 9007199254740991;
+    }
+
+    function validMonth(month) {
+      return month.matches('[0-9]{4}-(0[1-9]|1[0-2])');
+    }
+
+    function fixedPaymentPath(workspaceId, month, itemId) {
+      let paymentId = month + '_' + itemId;
+
+      return /databases/$(database)/documents/workspaces/$(workspaceId)/fixedPayments/$(paymentId);
+    }
+
+    match /workspaces/{workspaceId}/budgets/{month} {
+
+      function budgetPath() {
+        return /databases/$(database)/documents/workspaces/$(workspaceId)/budgets/$(month);
+      }
+
+      allow read: if memberOf(workspaceId);
+
+      allow create: if ownerOf(workspaceId)
+        && validMonth(month)
+        && request.resource.data.keys().hasOnly([
+          'id', 'workspaceId', 'month', 'variableAmount',
+          'createdBy', 'createdAt', 'updatedBy', 'updatedAt'
+        ])
+        && request.resource.data.id == month
+        && request.resource.data.month == month
+        && request.resource.data.workspaceId == workspaceId
+        && validMoney(request.resource.data.variableAmount)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if ownerOf(workspaceId)
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly([
+            'variableAmount', 'updatedBy', 'updatedAt'
+          ])
+        && validMoney(request.resource.data.variableAmount)
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+
+      match /fixedItems/{itemId} {
+
+        function validItem() {
+          let d = request.resource.data;
+
+          return d.name is string
+            && d.name.size() > 0
+            && d.name.size() <= 120
+            && validMoney(d.amount)
+            && d.amount > 0;
+        }
+
+        function unpaid() {
+          return !exists(
+            fixedPaymentPath(workspaceId, month, itemId)
+          )
+          && !existsAfter(
+            fixedPaymentPath(workspaceId, month, itemId)
+          );
+        }
+
+        allow read: if memberOf(workspaceId);
+
+        allow create: if ownerOf(workspaceId)
+          && validMonth(month)
+          && itemId.matches('[A-Za-z0-9]{20}')
+          && existsAfter(budgetPath())
+          && request.resource.data.keys().hasOnly([
+            'id', 'name', 'amount', 'createdBy',
+            'createdAt', 'updatedBy', 'updatedAt'
+          ])
+          && request.resource.data.id == itemId
+          && validItem()
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time
+          && unpaid();
+
+        allow update: if ownerOf(workspaceId)
+          && unpaid()
+          && validItem()
+          && request.resource.data.diff(resource.data)
+            .affectedKeys().hasOnly([
+              'name', 'amount', 'updatedBy', 'updatedAt'
+            ])
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time;
+
+        allow delete: if ownerOf(workspaceId) && unpaid();
+      }
+    }
+
+    match /workspaces/{workspaceId}/fixedPayments/{paymentId} {
+
+      function validPaymentDate(date) {
+        return validLedgerDate(date);
+      }
+
+      function validPayment() {
+        let d = request.resource.data;
+
+        let budgetPath =
+          /databases/$(database)/documents/workspaces/$(workspaceId)/budgets/$(d.budgetMonth);
+
+        let itemPath =
+          /databases/$(database)/documents/workspaces/$(workspaceId)/budgets/$(d.budgetMonth)/fixedItems/$(d.fixedItemId);
+
+        return d.keys().hasOnly([
+            'id', 'workspaceId', 'date',
+            'budgetMonth', 'fixedItemId',
+            'itemName', 'amount',
+            'createdBy', 'createdAt'
+          ])
+          && d.id == paymentId
+          && d.workspaceId == workspaceId
+          && d.budgetMonth is string
+          && validMonth(d.budgetMonth)
+          && d.fixedItemId is string
+          && d.fixedItemId.matches('[A-Za-z0-9]{20}')
+          && paymentId == d.budgetMonth + '_' + d.fixedItemId
+          && validPaymentDate(d.date)
+          && d.date[0:7] >= d.budgetMonth
+          && validMoney(d.amount)
+          && d.amount > 0
+          && exists(budgetPath)
+          && exists(itemPath)
+          && d.itemName == get(itemPath).data.name
+          && d.amount == get(itemPath).data.amount
+          && d.createdBy == request.auth.uid
+          && d.createdAt == request.time;
+      }
+
+      allow read: if memberOf(workspaceId);
+
+      allow create: if memberOf(workspaceId)
+        && validPayment();
+
+      allow update, delete: if false;
+    }
+
+    function validLedgerDate(date) {
+      return date is string
+        && !date.matches('0000-.*')
+        && (
+          date.matches(
+            '[0-9]{4}-(01|03|05|07|08|10|12)-(0[1-9]|[12][0-9]|3[01])'
+          )
+          || date.matches(
+            '[0-9]{4}-(04|06|09|11)-(0[1-9]|[12][0-9]|30)'
+          )
+          || date.matches(
+            '[0-9]{4}-02-(0[1-9]|1[0-9]|2[0-8])'
+          )
+          || date.matches(
+            '([0-9]{2}(0[48]|[2468][048]|[13579][26])|(00|0[48]|[2468][048]|[13579][26])00)-02-29'
+          )
+        )
+        && timestamp.date(
+          int(date[0:4]),
+          int(date[5:7]),
+          int(date[8:10])
+        ) <= (request.time + duration.value(6, 'h'));
+    }
+
+    function variableExpensePath(workspaceId, expenseId) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId)/variableExpenses/$(expenseId);
+    }
+
+    function fundPath(workspaceId, fundId) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId)/funds/$(fundId);
+    }
+
+    function ledgerMemberOf(workspaceId) {
+      return verified()
+        && get(membershipPath(request.auth.uid)).data.workspaceId
+          == workspaceId;
+    }
+
+    match /workspaces/{workspaceId}/funds/{fundId} {
+
+      function validFundDebit() {
+        let d = request.resource.data;
+
+        let expensePath =
+          variableExpensePath(workspaceId, d.lastExpenseId);
+
+        let expense = getAfter(expensePath).data;
+
+        return !exists(expensePath)
+          && expense.id == d.lastExpenseId
+          && expense.workspaceId == workspaceId
+          && expense.fundId == fundId
+          && expense.createdBy == request.auth.uid
+          && expense.createdAt == request.time
+          && validMoney(expense.amount)
+          && expense.amount > 0
+          && expense.amount <=
+            resource.data.amount - resource.data.spentAmount
+          && d.spentAmount ==
+            resource.data.spentAmount + expense.amount;
+      }
+
+      allow read: if memberOf(workspaceId);
+
+      allow create: if ledgerMemberOf(workspaceId)
+        && fundId.matches('[A-Za-z0-9]{20}')
+        && request.resource.data.keys().hasOnly([
+          'id', 'workspaceId', 'date', 'label',
+          'amount', 'spentAmount', 'lastExpenseId',
+          'createdBy', 'createdAt'
+        ])
+        && request.resource.data.id == fundId
+        && request.resource.data.workspaceId == workspaceId
+        && validLedgerDate(request.resource.data.date)
+        && request.resource.data.label is string
+        && request.resource.data.label.size() <= 120
+        && validMoney(request.resource.data.amount)
+        && request.resource.data.amount > 0
+        && request.resource.data.spentAmount == 0
+        && request.resource.data.lastExpenseId == null
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if ledgerMemberOf(workspaceId)
+        && request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly([
+            'spentAmount', 'lastExpenseId'
+          ])
+        && validMoney(request.resource.data.spentAmount)
+        && request.resource.data.spentAmount >
+          resource.data.spentAmount
+        && request.resource.data.spentAmount <=
+          resource.data.amount
+        && request.resource.data.lastExpenseId is string
+        && request.resource.data.lastExpenseId.matches(
+          '[A-Za-z0-9]{20}'
+        )
+        && validFundDebit();
+
+      allow delete: if false;
+    }
+
+    match /workspaces/{workspaceId}/variableExpenses/{expenseId} {
+
+      function validExpenseDebit() {
+        let d = request.resource.data;
+
+        let path = fundPath(workspaceId, d.fundId);
+
+        let after = getAfter(path).data;
+
+        return after.workspaceId == workspaceId
+          && after.id == d.fundId
+          && d.date >= after.date
+          && after.lastExpenseId == expenseId;
+      }
+
+      function validRelatedEntry() {
+        let d = request.resource.data;
+
+        let path = variableExpensePath(
+          workspaceId,
+          d.entryId
+        );
+
+        let anchor = getAfter(path).data;
+
+        return !exists(path)
+          && anchor.id == d.entryId
+          && anchor.entryId == d.entryId
+          && anchor.workspaceId == workspaceId
+          && anchor.date == d.date
+          && anchor.itemName == d.itemName
+          && anchor.createdBy == request.auth.uid
+          && anchor.createdAt == request.time;
+      }
+
+      allow read: if memberOf(workspaceId);
+
+      allow create: if ledgerMemberOf(workspaceId)
+        && expenseId.matches('[A-Za-z0-9]{20}')
+        && request.resource.data.keys().hasOnly([
+          'id', 'entryId', 'workspaceId', 'date',
+          'itemName', 'fundId', 'amount',
+          'createdBy', 'createdAt'
+        ])
+        && request.resource.data.id == expenseId
+        && request.resource.data.entryId is string
+        && request.resource.data.entryId.matches(
+          '[A-Za-z0-9]{20}'
+        )
+        && (
+          request.resource.data.entryId == expenseId
+          || validRelatedEntry()
+        )
+        && request.resource.data.workspaceId == workspaceId
+        && validLedgerDate(request.resource.data.date)
+        && request.resource.data.itemName is string
+        && request.resource.data.itemName.size() > 0
+        && request.resource.data.itemName.size() <= 120
+        && request.resource.data.fundId is string
+        && request.resource.data.fundId.matches(
+          '[A-Za-z0-9]{20}'
+        )
+        && validMoney(request.resource.data.amount)
+        && request.resource.data.amount > 0
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && validExpenseDebit();
+
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

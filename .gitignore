@@ -1,0 +1,32 @@
+# Gradle and Kotlin
+.gradle/
+.kotlin/
+**/build/
+
+# Android local configuration
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+
+# Firebase local configuration
+google-services.json
+
+# Signing keys and credentials
+*.jks
+*.keystore
+keystore.properties
+service-account*.json
+.env
+.env.*
+!mobile/.env.example
+
+# Temporary and system files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
